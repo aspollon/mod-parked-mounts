@@ -209,6 +209,14 @@ public:
                 g_quiet.insert(d.hero);
                 p->RemoveAurasDueToSpell(d.spell);
                 g_quiet.erase(d.hero);   // whatever the removal did, the next one is the rider's
+                // called again while it stands close by: sent home, like a companion pet; another mount takes its place
+                auto pk = g_parked.find(d.hero);
+                Creature* near = pk != g_parked.end() ? ObjectAccessor::GetCreature(*p, pk->second.mount) : nullptr;
+                if (near && pk->second.spell == d.spell && near->IsWithinDist(p, 15.0f))
+                {
+                    SendHome(d.hero);
+                    continue;
+                }
                 Park(p, d.spell, p->GetNearPosition(3.0f, -float(M_PI) / 2.0f), p);   // at the right hand
             }
             else
@@ -325,9 +333,24 @@ public:
 
     ChatCommandTable GetCommands() const override
     {
-        static ChatCommandTable mount = { { "name", HandleName, SEC_PLAYER, Console::No } };
+        static ChatCommandTable mount = { { "name", HandleName, SEC_PLAYER, Console::No },
+                                          { "home", HandleHome, SEC_PLAYER, Console::No } };
         static ChatCommandTable root = { { "mount", mount } };
         return root;
+    }
+
+    // .mount home: the mount left standing goes home
+    static bool HandleHome(ChatHandler* handler)
+    {
+        uint32 const hero = handler->GetSession()->GetPlayer()->GetGUID().GetCounter();
+        if (!g_parked.count(hero))
+        {
+            handler->SendSysMessage("No mount of yours is waiting anywhere.");
+            return true;
+        }
+        SendHome(hero);
+        handler->SendSysMessage("Your mount trots off home.");
+        return true;
     }
 
     // .mount name <name>: names the mount you ride or the one you left standing; without a name the name goes

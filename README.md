@@ -7,6 +7,8 @@ Mounts that stay in the world, for [Conquest of Azeroth](https://github.com/jeal
 - **Riding:** click it (talk to it) and you are in the saddle at once.
 - **Getting off:** it stays where you got off, facing the way you faced, until you come back, call it elsewhere, ride
   far away (250 yards), change lands, log out, or 30 minutes pass.
+- **Sending it home:** use the same mount again while it stands close by (like a companion pet), or `.mount home`.
+  Calling another mount sends the first one home: one mount waits for you at a time.
 - **Flying:** nobody gets off high in the air; land first.
 - **Names:** `.mount name Thunderhoof` names the mount you ride or the one standing by you (`.mount name` alone takes the
   name away). Everyone sees the name over it; without one it is "<Your name>'s Mount".
