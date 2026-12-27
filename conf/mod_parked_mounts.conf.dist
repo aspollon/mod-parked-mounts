@@ -1,0 +1,32 @@
+[worldserver]
+
+########################################
+# mod-parked-mounts
+########################################
+#
+#    ParkedMounts.Enable
+#        Description: Mounts stay in the world. Using a mount calls it to the rider's side, riderless; talking to it
+#                     (a click) puts the rider in the saddle; getting off leaves it standing there. Nobody can get off
+#                     while flying high. Off in dungeons, raids, battlegrounds and arenas, in combat and for bots:
+#                     there mounts work as always.
+#        Default:     1
+
+ParkedMounts.Enable = 1
+
+#    ParkedMounts.Minutes
+#        Description: How long a mount waits where it was left before it goes home.
+#        Default:     30
+
+ParkedMounts.Minutes = 30
+
+#    ParkedMounts.Range
+#        Description: A mount whose rider is farther away than this (yards), or in another zone, goes home.
+#        Default:     250
+
+ParkedMounts.Range = 250
+
+#    ParkedMounts.AirHeight
+#        Description: Above this height over the ground (yards) a flying rider cannot get off.
+#        Default:     4
+
+ParkedMounts.AirHeight = 4

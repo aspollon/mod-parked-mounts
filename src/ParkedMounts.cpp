@@ -1,0 +1,389 @@
+// mod-parked-mounts: a mount is called to the rider's side and left standing where the rider got off, like a horse
+// tied at a post; a click on it puts the rider back in the saddle. Riders may name their mounts (.mount name).
+//
+// How: the mount aura is let through, then taken off on the next tick and a creature with the mount's look is put
+// beside the rider (the call). Taking it off by hand leaves that creature where the rider stood (the park). A click
+// (gossip) casts the same mount spell at once and the creature goes. The name reaches every client as a pet name:
+// the creature carries a pet number, and the core answers the pet name query with the creature's own name.
+
+#include "Chat.h"
+#include "CommandScript.h"
+#include "Config.h"
+#include "Creature.h"
+#include "CreatureScript.h"
+#include "DatabaseEnv.h"
+#include "GameTime.h"
+#include "Log.h"
+#include "Map.h"
+#include "ObjectAccessor.h"
+#include "ObjectMgr.h"
+#include "Opcodes.h"
+#include "Player.h"
+#include "ScriptMgr.h"
+#include "ScriptedGossip.h"
+#include "SpellAuraEffects.h"
+#include "SpellAuras.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "TemporarySummon.h"
+#include "WorldPacket.h"
+#include "WorldSession.h"
+
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+using namespace Acore::ChatCommands;
+
+namespace
+{
+    struct Cfg { bool on = true; uint32 minutes = 30; float range = 250.0f, air = 4.0f; } g;
+    uint32 const MOUNT_ENTRY = 9905100;
+
+    struct Parked { ObjectGuid mount; uint32 map = 0, spell = 0; };
+    struct Pending { uint32 hero = 0, spell = 0; bool call = false; Position at; };
+
+    std::unordered_map<uint32, Parked> g_parked;                 // by character
+    std::unordered_map<uint32, uint32> g_riding, g_display;     // the mount spell each rides, and its look
+    std::unordered_set<uint32> g_byClick, g_quiet;               // mounted from a parked mount; taken off by us
+    std::vector<Pending> g_pending;
+    std::unordered_map<uint32, std::unordered_map<uint32, std::string>> g_names;   // character -> spell -> name
+    uint32 g_petNumber = 0x7F000000, g_tick = 0;
+
+    bool IsMount(SpellInfo const* s) { return s && s->HasAura(SPELL_AURA_MOUNTED); }
+
+    // where mounts stay: the open world, out of combat, a real player
+    bool Eligible(Player* p)
+    {
+        if (!g.on || !p || !p->GetSession() || p->GetSession()->IsBot() || !p->IsAlive() || p->IsInCombat() || p->IsInFlight() ||
+            p->GetVehicle() || p->IsBeingTeleported())
+            return false;
+        Map* m = p->GetMap();
+        return m && !m->Instanceable() && !m->IsBattlegroundOrArena();
+    }
+
+    // the look a mount spell gives, as the core picks it, for a mount we only know by its spell
+    uint32 DisplayOf(uint32 spell)
+    {
+        SpellInfo const* s = sSpellMgr->GetSpellInfo(spell);
+        if (!s)
+            return 0;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            if (s->Effects[i].ApplyAuraName == SPELL_AURA_MOUNTED)
+                if (CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s->Effects[i].MiscValue))
+                    if (CreatureModel const* model = ObjectMgr::ChooseDisplayId(t))
+                        return model->CreatureDisplayID;
+        return 0;
+    }
+
+    std::string NameOf(Player* p, uint32 spell)
+    {
+        auto it = g_names.find(p->GetGUID().GetCounter());
+        if (it != g_names.end())
+            if (auto n = it->second.find(spell); n != it->second.end())
+                return n->second;
+        return std::string(p->GetName()) + "'s Mount";
+    }
+
+    void SendHome(uint32 hero)
+    {
+        auto it = g_parked.find(hero);
+        if (it == g_parked.end())
+            return;
+        if (Player* p = ObjectAccessor::FindPlayerByLowGUID(hero))
+            if (Creature* c = ObjectAccessor::GetCreature(*p, it->second.mount))
+                c->DespawnOrUnsummon();
+        g_parked.erase(it);
+    }
+
+    void Rename(Creature* c, std::string const& name)
+    {
+        c->SetName(name);
+        c->SetUInt32Value(UNIT_FIELD_PET_NAME_TIMESTAMP, uint32(GameTime::GetGameTime().count()));   // clients ask anew
+    }
+
+    // put the mount down: on the ground at `at`, facing `face` (or as the rider faced)
+    void Park(Player* p, uint32 spell, Position at, WorldObject* face)
+    {
+        uint32 const hero = p->GetGUID().GetCounter();
+        SendHome(hero);
+        uint32 display = g_display.count(hero) ? g_display[hero] : 0;
+        if (!display)
+            display = DisplayOf(spell);
+        if (!display)
+            return;
+        float h = p->GetMap()->GetHeight(p->GetPhaseMask(), at.GetPositionX(), at.GetPositionY(), at.GetPositionZ() + 3.0f, true, 60.0f);
+        if (h > INVALID_HEIGHT)
+            at.m_positionZ = h;
+        TempSummon* c = p->SummonCreature(MOUNT_ENTRY, at, TEMPSUMMON_TIMED_DESPAWN, g.minutes * MINUTE * IN_MILLISECONDS);
+        if (!c)
+            return;
+        c->SetDisplayId(display);
+        c->SetNativeDisplayId(display);
+        c->SetCreatorGUID(p->GetGUID());
+        c->SetUInt32Value(UNIT_FIELD_PETNUMBER, ++g_petNumber);
+        Rename(c, NameOf(p, spell));
+        c->SetReactState(REACT_PASSIVE);
+        if (face)
+            c->SetFacingToObject(face);
+        g_parked[hero] = { c->GetGUID(), p->GetMapId(), spell };
+    }
+
+    void LoadNames(Player* p)
+    {
+        uint32 const hero = p->GetGUID().GetCounter();
+        g_names.erase(hero);
+        if (QueryResult r = CharacterDatabase.Query("SELECT `spell`, `name` FROM `character_parked_mount_names` WHERE `guid` = {}", hero))
+            do
+                g_names[hero][(*r)[0].Get<uint32>()] = (*r)[1].Get<std::string>();
+            while (r->NextRow());
+    }
+
+    // high in the air on a flying mount: getting off would be a fall
+    bool HighUp(Player* p)
+    {
+        if (!p->IsFlying())
+            return false;
+        float h = p->GetMap()->GetHeight(p->GetPhaseMask(), p->GetPositionX(), p->GetPositionY(), p->GetPositionZ(), true, 500.0f);
+        return h <= INVALID_HEIGHT || p->GetPositionZ() - h > g.air;
+    }
+}
+
+class ParkedMountsUnit : public UnitScript
+{
+public:
+    ParkedMountsUnit() : UnitScript("ParkedMountsUnit", true, { UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE }) { }
+
+    void OnAuraApply(Unit* u, Aura* a) override
+    {
+        Player* p = u ? u->ToPlayer() : nullptr;
+        if (!p || !a || !IsMount(a->GetSpellInfo()))
+            return;
+        uint32 const hero = p->GetGUID().GetCounter();
+        g_riding[hero] = a->GetId();
+        if (g_byClick.erase(hero) || !Eligible(p))
+            return;
+        g_pending.push_back({ hero, a->GetId(), true, p->GetPosition() });   // taken off next tick: not inside its own apply
+    }
+
+    void OnAuraRemove(Unit* u, AuraApplication* app, AuraRemoveMode mode) override
+    {
+        Player* p = u ? u->ToPlayer() : nullptr;
+        if (!p || !app || !IsMount(app->GetBase()->GetSpellInfo()))
+            return;
+        uint32 const hero = p->GetGUID().GetCounter();
+        if (g_quiet.erase(hero) || mode == AURA_REMOVE_BY_DEATH || !Eligible(p))
+            return;
+        g_pending.push_back({ hero, app->GetBase()->GetId(), false, p->GetPosition() });
+    }
+};
+
+class ParkedMountsWorld : public WorldScript
+{
+public:
+    ParkedMountsWorld() : WorldScript("ParkedMountsWorld") { }
+
+    void OnAfterConfigLoad(bool /*reload*/) override
+    {
+        g.on = sConfigMgr->GetOption<bool>("ParkedMounts.Enable", true);
+        g.minutes = std::max<uint32>(1, sConfigMgr->GetOption<uint32>("ParkedMounts.Minutes", 30));
+        g.range = sConfigMgr->GetOption<float>("ParkedMounts.Range", 250.0f);
+        g.air = sConfigMgr->GetOption<float>("ParkedMounts.AirHeight", 4.0f);
+    }
+
+    void OnUpdate(uint32 diff) override
+    {
+        std::vector<Pending> todo;
+        todo.swap(g_pending);
+        for (Pending const& d : todo)
+        {
+            Player* p = ObjectAccessor::FindPlayerByLowGUID(d.hero);
+            if (!p || !p->IsInWorld())
+                continue;
+            if (d.call)
+            {
+                if (!p->HasAura(d.spell))
+                    continue;
+                g_display[d.hero] = p->GetMountID();
+                g_quiet.insert(d.hero);
+                p->RemoveAurasDueToSpell(d.spell);
+                g_quiet.erase(d.hero);   // whatever the removal did, the next one is the rider's
+                Park(p, d.spell, p->GetNearPosition(3.0f, -float(M_PI) / 2.0f), p);   // at the right hand
+            }
+            else
+                Park(p, d.spell, d.at, nullptr);
+        }
+        // every two seconds: a mount far from its rider, or left in another land, goes home
+        if ((g_tick += diff) < 2000)
+            return;
+        g_tick = 0;
+        std::vector<uint32> gone;
+        for (auto const& [hero, pk] : g_parked)
+        {
+            Player* p = ObjectAccessor::FindPlayerByLowGUID(hero);
+            Creature* c = p ? ObjectAccessor::GetCreature(*p, pk.mount) : nullptr;
+            if (!p || !c || p->GetMapId() != pk.map || !c->IsWithinDist2d(p, g.range))
+                gone.push_back(hero);
+        }
+        for (uint32 hero : gone)
+            SendHome(hero);
+    }
+};
+
+class ParkedMountsPlayer : public PlayerScript
+{
+public:
+    ParkedMountsPlayer() : PlayerScript("ParkedMountsPlayer", { PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LOGOUT }) { }
+
+    void OnPlayerLogin(Player* p) override { LoadNames(p); }
+
+    void OnPlayerLogout(Player* p) override
+    {
+        uint32 const hero = p->GetGUID().GetCounter();
+        SendHome(hero);
+        g_riding.erase(hero);
+        g_display.erase(hero);
+        g_names.erase(hero);
+    }
+};
+
+// no getting off high in the air: the client asks first (cancel the aura, or the mount)
+class ParkedMountsServer : public ServerScript
+{
+public:
+    ParkedMountsServer() : ServerScript("ParkedMountsServer", { SERVERHOOK_CAN_PACKET_RECEIVE }) { }
+
+    bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
+    {
+        uint16 const op = packet.GetOpcode();
+        if (!g.on || (op != CMSG_CANCEL_MOUNT_AURA && op != CMSG_CANCEL_AURA) || !session || session->IsBot())
+            return true;
+        Player* p = session->GetPlayer();
+        if (!p || !p->IsMounted())
+            return true;
+        if (op == CMSG_CANCEL_AURA)
+        {
+            WorldPacket w(packet);
+            w.rpos(0);
+            uint32 spell = 0;
+            try { w >> spell; } catch (...) { return true; }
+            if (!IsMount(sSpellMgr->GetSpellInfo(spell)))
+                return true;
+        }
+        if (!HighUp(p))
+            return true;
+        ChatHandler(session).SendNotification("You can't get off your mount up here. Land first.");
+        return false;
+    }
+};
+
+class npc_parked_mount : public CreatureScript
+{
+public:
+    npc_parked_mount() : CreatureScript("npc_parked_mount") { }
+
+    bool OnGossipHello(Player* p, Creature* c) override
+    {
+        CloseGossipMenuFor(p);
+        uint32 const hero = p->GetGUID().GetCounter();
+        auto it = g_parked.find(hero);
+        if (c->GetCreatorGUID() != p->GetGUID() || it == g_parked.end() || it->second.mount != c->GetGUID())
+        {
+            std::string owner = "someone else";
+            if (Player* o = ObjectAccessor::FindPlayer(c->GetCreatorGUID()))
+                owner = o->GetName();
+            ChatHandler(p->GetSession()).PSendSysMessage("{} belongs to {}.", c->GetName(), owner);
+            return true;
+        }
+        if (p->IsInCombat())
+        {
+            ChatHandler(p->GetSession()).SendNotification("You can't mount in combat.");
+            return true;
+        }
+        uint32 const spell = it->second.spell;
+        Position const stood = c->GetPosition();
+        g_display[hero] = c->GetDisplayId();
+        c->DespawnOrUnsummon();
+        g_parked.erase(it);
+        g_byClick.insert(hero);
+        SpellCastResult r = p->CastSpell(p, spell, TriggerCastFlags(TRIGGERED_CAST_DIRECTLY | TRIGGERED_IGNORE_SPELL_AND_CATEGORY_CD |
+                                                                    TRIGGERED_IGNORE_POWER_AND_REAGENT_COST));
+        if (r != SPELL_CAST_OK)
+        {
+            g_byClick.erase(hero);
+            Park(p, spell, stood, nullptr);   // could not get on (indoors, shapeshifted...): it stays
+        }
+        return true;
+    }
+};
+
+class ParkedMountsCommands : public CommandScript
+{
+public:
+    ParkedMountsCommands() : CommandScript("ParkedMountsCommands") { }
+
+    ChatCommandTable GetCommands() const override
+    {
+        static ChatCommandTable mount = { { "name", HandleName, SEC_PLAYER, Console::No } };
+        static ChatCommandTable root = { { "mount", mount } };
+        return root;
+    }
+
+    // .mount name <name>: names the mount you ride or the one you left standing; without a name the name goes
+    static bool HandleName(ChatHandler* handler, Optional<Tail> text)
+    {
+        Player* p = handler->GetSession()->GetPlayer();
+        uint32 const hero = p->GetGUID().GetCounter();
+        uint32 spell = 0;
+        if (p->IsMounted() && g_riding.count(hero))
+            spell = g_riding[hero];
+        else if (auto it = g_parked.find(hero); it != g_parked.end())
+            spell = it->second.spell;
+        else if (g_riding.count(hero))
+            spell = g_riding[hero];
+        if (!spell)
+        {
+            handler->SendSysMessage("Ride your mount, or stand by it, and name it then.");
+            return true;
+        }
+        std::string name;
+        for (char ch : (text ? std::string(*text) : std::string()))
+            if (std::isalpha(static_cast<unsigned char>(ch)) || ch == ' ' || ch == '\'' || ch == '-' || (static_cast<unsigned char>(ch) & 0x80))
+                name += ch;
+        while (!name.empty() && name.back() == ' ')
+            name.pop_back();
+        while (!name.empty() && name.front() == ' ')
+            name.erase(name.begin());
+        if (name.size() > 24)
+            name.resize(24);
+        if (name.empty())
+        {
+            g_names[hero].erase(spell);
+            CharacterDatabase.Execute("DELETE FROM `character_parked_mount_names` WHERE `guid` = {} AND `spell` = {}", hero, spell);
+            handler->SendSysMessage("Your mount has no name now.");
+        }
+        else
+        {
+            g_names[hero][spell] = name;
+            std::string esc = name;
+            CharacterDatabase.EscapeString(esc);
+            CharacterDatabase.Execute("REPLACE INTO `character_parked_mount_names` (`guid`, `spell`, `name`) VALUES ({}, {}, '{}')", hero, spell, esc);
+            handler->PSendSysMessage("Your mount is called {} now.", name);
+        }
+        if (auto it = g_parked.find(hero); it != g_parked.end() && it->second.spell == spell)
+            if (Creature* c = ObjectAccessor::GetCreature(*p, it->second.mount))
+                Rename(c, NameOf(p, spell));
+        return true;
+    }
+};
+
+void AddSC_parked_mounts()
+{
+    new ParkedMountsUnit();
+    new ParkedMountsWorld();
+    new ParkedMountsPlayer();
+    new ParkedMountsServer();
+    new npc_parked_mount();
+    new ParkedMountsCommands();
+}
