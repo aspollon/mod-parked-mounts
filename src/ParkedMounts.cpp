@@ -44,7 +44,7 @@ using namespace Acore::ChatCommands;
 
 namespace
 {
-    struct Cfg { bool on = true; uint32 minutes = 30; float range = 250.0f, air = 4.0f, from = 30.0f; bool whistle = true; uint32 whistleVisual = 3401; } g;
+    struct Cfg { bool on = true; uint32 minutes = 30; float range = 250.0f, air = 4.0f, from = 30.0f; bool whistle = true; uint32 whistleSound = 3980, whistleEmote = 463, whistleVisual = 0; } g;
     uint32 const MOUNT_ENTRY = 9905100;
 
     struct Parked { ObjectGuid mount; uint32 map = 0, spell = 0; bool coming = false; };
@@ -276,7 +276,9 @@ public:
         g.air = sConfigMgr->GetOption<float>("ParkedMounts.AirHeight", 4.0f);
         g.from = sConfigMgr->GetOption<float>("ParkedMounts.CallDistance", 30.0f);
         g.whistle = sConfigMgr->GetOption<bool>("ParkedMounts.Whistle", true);
-        g.whistleVisual = sConfigMgr->GetOption<uint32>("ParkedMounts.WhistleVisual", 3401);
+        g.whistleSound = sConfigMgr->GetOption<uint32>("ParkedMounts.WhistleSound", 3980);
+        g.whistleEmote = sConfigMgr->GetOption<uint32>("ParkedMounts.WhistleEmote", 463);
+        g.whistleVisual = sConfigMgr->GetOption<uint32>("ParkedMounts.WhistleVisual", 0);
     }
 
     void OnUpdate(uint32 diff) override
@@ -307,10 +309,17 @@ public:
                     SendHome(d.hero);
                     continue;
                 }
-                // the hunter's whistle: Call Pet's spell visual 3401 (the arm goes up, the whistle sounds), by number,
-                // as CoA's own spell 883 carries another look
+                // the hunter's whistle: his Call Pet sound (PetCall, 3980) and a raised hand; CoA's spell visuals for
+                // Call Pet show other effects, so sound and gesture are played by themselves
                 if (g.whistle)
-                    p->SendPlaySpellVisual(g.whistleVisual);
+                {
+                    if (g.whistleSound)
+                        p->PlayDistanceSound(g.whistleSound);
+                    if (g.whistleEmote)
+                        p->HandleEmoteCommand(g.whistleEmote);
+                    if (g.whistleVisual)
+                        p->SendPlaySpellVisual(g.whistleVisual);
+                }
                 Park(p, d.spell, p->GetNearPosition(3.0f, -float(M_PI) / 2.0f), p, true);   // to the right hand
             }
             else

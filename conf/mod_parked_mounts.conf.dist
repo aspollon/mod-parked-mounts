@@ -44,8 +44,14 @@ ParkedMounts.CallDistance = 30
 
 ParkedMounts.Whistle = 1
 
+#    ParkedMounts.WhistleSound
+#    ParkedMounts.WhistleEmote
 #    ParkedMounts.WhistleVisual
-#        Description: The spell visual played for the whistle (SpellVisual.dbc). 3401 is the hunter's Call Pet.
-#        Default:     3401
+#        Description: What the whistle is: a sound (SoundEntries.dbc; 3980 is the hunter's Call Pet whistle, 11800 a
+#                     cat-call whistle), a gesture (an emote; 463 casts with a raised hand, 25 points, 0 none) and a
+#                     spell visual (SpellVisual.dbc; 0 none - CoA's Call Pet visuals show other effects).
+#        Default:     3980, 463, 0
 
-ParkedMounts.WhistleVisual = 3401
+ParkedMounts.WhistleSound = 3980
+ParkedMounts.WhistleEmote = 463
+ParkedMounts.WhistleVisual = 0
