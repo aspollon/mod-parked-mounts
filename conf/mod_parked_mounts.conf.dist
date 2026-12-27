@@ -30,3 +30,10 @@ ParkedMounts.Range = 250
 #        Default:     4
 
 ParkedMounts.AirHeight = 4
+
+#    ParkedMounts.CallDistance
+#        Description: A called mount comes running from about this far (yards), from behind or beside the rider, on a
+#                     path it can really take. 0: it appears at the rider's side.
+#        Default:     30
+
+ParkedMounts.CallDistance = 30

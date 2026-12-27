@@ -17,6 +17,9 @@
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "MotionMaster.h"
+#include "MoveSpline.h"
+#include "PathGenerator.h"
 #include "Opcodes.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -38,10 +41,10 @@ using namespace Acore::ChatCommands;
 
 namespace
 {
-    struct Cfg { bool on = true; uint32 minutes = 30; float range = 250.0f, air = 4.0f; } g;
+    struct Cfg { bool on = true; uint32 minutes = 30; float range = 250.0f, air = 4.0f, from = 30.0f; } g;
     uint32 const MOUNT_ENTRY = 9905100;
 
-    struct Parked { ObjectGuid mount; uint32 map = 0, spell = 0; };
+    struct Parked { ObjectGuid mount; uint32 map = 0, spell = 0; bool coming = false; };
     struct Pending { uint32 hero = 0, spell = 0; bool call = false; Position at; };
 
     std::unordered_map<uint32, Parked> g_parked;                 // by character
@@ -104,7 +107,30 @@ namespace
     }
 
     // put the mount down: on the ground at `at`, facing `face` (or as the rider faced)
-    void Park(Player* p, uint32 spell, Position at, WorldObject* face)
+    // a spot some way off from which the mount can run to `to`: behind or beside the rider, on a path that really
+    // leads there (not across a chasm); none found: it appears at `to`
+    bool StartFrom(Player* p, Position const& to, Position& from)
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            float a = p->GetOrientation() + float(M_PI) + (i % 2 ? 1.0f : -1.0f) * float(i / 2) * 0.6f;
+            Position at = p->GetNearPosition(g.from, a - p->GetOrientation());
+            float h = p->GetMap()->GetHeight(p->GetPhaseMask(), at.GetPositionX(), at.GetPositionY(), at.GetPositionZ() + 5.0f, true, 30.0f);
+            if (h <= INVALID_HEIGHT || std::abs(h - to.GetPositionZ()) > 10.0f)
+                continue;
+            at.m_positionZ = h;
+            PathGenerator path(p);
+            path.CalculatePath(at.GetPositionX(), at.GetPositionY(), at.GetPositionZ(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), false);
+            if (!(path.GetPathType() & PATHFIND_NORMAL) || (path.GetPathType() & (PATHFIND_INCOMPLETE | PATHFIND_NOPATH)) ||
+                path.getPathLength() > g.from * 1.8f)
+                continue;
+            from = at;
+            return true;
+        }
+        return false;
+    }
+
+    void Park(Player* p, uint32 spell, Position at, WorldObject* face, bool come = false)
     {
         uint32 const hero = p->GetGUID().GetCounter();
         SendHome(hero);
@@ -116,7 +142,9 @@ namespace
         float h = p->GetMap()->GetHeight(p->GetPhaseMask(), at.GetPositionX(), at.GetPositionY(), at.GetPositionZ() + 3.0f, true, 60.0f);
         if (h > INVALID_HEIGHT)
             at.m_positionZ = h;
-        TempSummon* c = p->SummonCreature(MOUNT_ENTRY, at, TEMPSUMMON_TIMED_DESPAWN, g.minutes * MINUTE * IN_MILLISECONDS);
+        Position start = at;
+        bool const runs = come && g.from > 0.0f && StartFrom(p, at, start);
+        TempSummon* c = p->SummonCreature(MOUNT_ENTRY, start, TEMPSUMMON_TIMED_DESPAWN, g.minutes * MINUTE * IN_MILLISECONDS);
         if (!c)
             return;
         c->SetDisplayId(display);
@@ -125,9 +153,14 @@ namespace
         c->SetUInt32Value(UNIT_FIELD_PETNUMBER, ++g_petNumber);
         Rename(c, NameOf(p, spell));
         c->SetReactState(REACT_PASSIVE);
-        if (face)
+        if (runs)   // called like a horse in the wilds: it comes running from a little way off
+        {
+            c->SetWalk(false);
+            c->GetMotionMaster()->MovePoint(1, at.GetPositionX(), at.GetPositionY(), at.GetPositionZ());
+        }
+        else if (face)
             c->SetFacingToObject(face);
-        g_parked[hero] = { c->GetGUID(), p->GetMapId(), spell };
+        g_parked[hero] = { c->GetGUID(), p->GetMapId(), spell, runs };
     }
 
     void LoadNames(Player* p)
@@ -190,6 +223,7 @@ public:
         g.minutes = std::max<uint32>(1, sConfigMgr->GetOption<uint32>("ParkedMounts.Minutes", 30));
         g.range = sConfigMgr->GetOption<float>("ParkedMounts.Range", 250.0f);
         g.air = sConfigMgr->GetOption<float>("ParkedMounts.AirHeight", 4.0f);
+        g.from = sConfigMgr->GetOption<float>("ParkedMounts.CallDistance", 30.0f);
     }
 
     void OnUpdate(uint32 diff) override
@@ -217,15 +251,27 @@ public:
                     SendHome(d.hero);
                     continue;
                 }
-                Park(p, d.spell, p->GetNearPosition(3.0f, -float(M_PI) / 2.0f), p);   // at the right hand
+                Park(p, d.spell, p->GetNearPosition(3.0f, -float(M_PI) / 2.0f), p, true);   // to the right hand
             }
             else
                 Park(p, d.spell, d.at, nullptr);
         }
-        // every two seconds: a mount far from its rider, or left in another land, goes home
-        if ((g_tick += diff) < 2000)
+        // every half second: a mount that came running and stopped turns to its rider; every two, a mount far from its
+        // rider or left in another land goes home
+        if ((g_tick += diff) < 500)
             return;
+        static uint32 rounds = 0;
         g_tick = 0;
+        for (auto& [hero, pk] : g_parked)
+            if (pk.coming)
+                if (Player* p = ObjectAccessor::FindPlayerByLowGUID(hero))
+                    if (Creature* c = ObjectAccessor::GetCreature(*p, pk.mount); c && c->movespline->Finalized())
+                    {
+                        c->SetFacingToObject(p);
+                        pk.coming = false;
+                    }
+        if (++rounds % 4)
+            return;
         std::vector<uint32> gone;
         for (auto const& [hero, pk] : g_parked)
         {

@@ -3,7 +3,8 @@
 Mounts that stay in the world, for [Conquest of Azeroth](https://github.com/jealous-sound/azerothcore-wotlk-coa) servers
 (and AzerothCore). Made for [AFK Realm](https://github.com/aspollon/AFK-Realm).
 
-- **Calling:** using a mount brings it to your right hand, riderless.
+- **Calling:** using a mount calls it: it comes running from a little way off (about 30 yards, on a path it can
+  take) to your right hand, riderless.
 - **Riding:** click it (talk to it) and you are in the saddle at once.
 - **Getting off:** it stays where you got off, facing the way you faced, until you come back, call it elsewhere, ride
   far away (250 yards), change lands, log out, or 30 minutes pass.
