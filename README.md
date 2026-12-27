@@ -5,7 +5,8 @@ Mounts that stay in the world, for [Conquest of Azeroth](https://github.com/jeal
 
 - **Calling:** using a mount calls it: it comes running from a little way off (about 30 yards, on a path it can
   take) to your right hand, riderless.
-- **Riding:** click it (talk to it) and you are in the saddle at once.
+- **Riding:** over your mount the cursor turns into the get-on arrow (as on a vehicle seat); right-click and you are
+  in the saddle at once. Getting off is the mount button as always.
 - **Getting off:** it stays where you got off, facing the way you faced, until you come back, call it elsewhere, ride
   far away (250 yards), change lands, log out, or 30 minutes pass.
 - **Sending it home:** use the same mount again while it stands close by (like a companion pet), or `.mount home`.

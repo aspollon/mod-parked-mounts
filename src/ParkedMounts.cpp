@@ -332,42 +332,65 @@ public:
     }
 };
 
+// back in the saddle: the rider's own mount, out of combat, close by
+static void Ride(Player* p, Creature* c)
+{
+    uint32 const hero = p->GetGUID().GetCounter();
+    auto it = g_parked.find(hero);
+    if (c->GetCreatorGUID() != p->GetGUID() || it == g_parked.end() || it->second.mount != c->GetGUID())
+    {
+        std::string owner = "someone else";
+        if (Player* o = ObjectAccessor::FindPlayer(c->GetCreatorGUID()))
+            owner = o->GetName();
+        ChatHandler(p->GetSession()).PSendSysMessage("{} belongs to {}.", c->GetName(), owner);
+        return;
+    }
+    if (!p->IsWithinDistInMap(c, 6.0f))
+        return;
+    if (p->IsInCombat())
+    {
+        ChatHandler(p->GetSession()).SendNotification("You can't mount in combat.");
+        return;
+    }
+    uint32 const spell = it->second.spell;
+    Position const stood = c->GetPosition();
+    g_display[hero] = c->GetDisplayId();
+    c->DespawnOrUnsummon();
+    g_parked.erase(it);
+    g_byClick.insert(hero);
+    SpellCastResult r = p->CastSpell(p, spell, TriggerCastFlags(TRIGGERED_CAST_DIRECTLY | TRIGGERED_IGNORE_SPELL_AND_CATEGORY_CD |
+                                                                TRIGGERED_IGNORE_POWER_AND_REAGENT_COST));
+    if (r != SPELL_CAST_OK)
+    {
+        g_byClick.erase(hero);
+        Park(p, spell, stood, nullptr);   // could not get on (indoors, shapeshifted...): it stays
+    }
+}
+
+// the mount is a "spell click" creature, so the client shows the get-on cursor (as on seats of a vehicle) over it
 class npc_parked_mount : public CreatureScript
 {
 public:
     npc_parked_mount() : CreatureScript("npc_parked_mount") { }
 
-    bool OnGossipHello(Player* p, Creature* c) override
+    struct npc_parked_mountAI : public CreatureAI
+    {
+        npc_parked_mountAI(Creature* c) : CreatureAI(c) { }
+        void UpdateAI(uint32 /*diff*/) override { }
+        void OnSpellClick(Unit* clicker, bool& result) override
+        {
+            if (Player* p = clicker ? clicker->ToPlayer() : nullptr)
+                Ride(p, me);
+            result = true;
+        }
+    };
+
+    CreatureAI* GetAI(Creature* c) const override { return new npc_parked_mountAI(c); }
+
+    bool OnGossipHello(Player* p, Creature* c) override   // a realm still on the gossip flag
     {
         CloseGossipMenuFor(p);
-        uint32 const hero = p->GetGUID().GetCounter();
-        auto it = g_parked.find(hero);
-        if (c->GetCreatorGUID() != p->GetGUID() || it == g_parked.end() || it->second.mount != c->GetGUID())
-        {
-            std::string owner = "someone else";
-            if (Player* o = ObjectAccessor::FindPlayer(c->GetCreatorGUID()))
-                owner = o->GetName();
-            ChatHandler(p->GetSession()).PSendSysMessage("{} belongs to {}.", c->GetName(), owner);
-            return true;
-        }
-        if (p->IsInCombat())
-        {
-            ChatHandler(p->GetSession()).SendNotification("You can't mount in combat.");
-            return true;
-        }
-        uint32 const spell = it->second.spell;
-        Position const stood = c->GetPosition();
-        g_display[hero] = c->GetDisplayId();
-        c->DespawnOrUnsummon();
-        g_parked.erase(it);
-        g_byClick.insert(hero);
-        SpellCastResult r = p->CastSpell(p, spell, TriggerCastFlags(TRIGGERED_CAST_DIRECTLY | TRIGGERED_IGNORE_SPELL_AND_CATEGORY_CD |
-                                                                    TRIGGERED_IGNORE_POWER_AND_REAGENT_COST));
-        if (r != SPELL_CAST_OK)
-        {
-            g_byClick.erase(hero);
-            Park(p, spell, stood, nullptr);   // could not get on (indoors, shapeshifted...): it stays
-        }
+        Ride(p, c);
         return true;
     }
 };
