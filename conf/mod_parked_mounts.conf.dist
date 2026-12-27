@@ -43,3 +43,9 @@ ParkedMounts.CallDistance = 30
 #        Default:     1
 
 ParkedMounts.Whistle = 1
+
+#    ParkedMounts.WhistleVisual
+#        Description: The spell visual played for the whistle (SpellVisual.dbc). 3401 is the hunter's Call Pet.
+#        Default:     3401
+
+ParkedMounts.WhistleVisual = 3401
