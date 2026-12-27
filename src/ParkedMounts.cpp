@@ -1,10 +1,9 @@
 // mod-parked-mounts: a mount is called to the rider's side and left standing where the rider got off, like a horse
 // tied at a post; a click on it puts the rider back in the saddle. Riders may name their mounts (.mount name).
 //
-// How: the mount aura is let through, then taken off on the next tick and a creature with the mount's look is put
-// beside the rider (the call). Taking it off by hand leaves that creature where the rider stood (the park). A click
-// (gossip) casts the same mount spell at once and the creature goes. The name reaches every client as a pet name:
-// the creature carries a pet number, and the core answers the pet name query with the creature's own name.
+// How: a mount spell's cast is stopped before its cast bar and a creature with the mount's look comes running to the
+// rider (the call). Taking the mount aura off leaves that creature where the rider stood (the park). A right-click
+// (spell click, or a talk) casts the same mount spell at once and the creature goes. Names go to AFK Roleplay's add-on.
 
 #include "Chat.h"
 #include "CommandScript.h"
@@ -23,9 +22,13 @@
 #include "Opcodes.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "CellImpl.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "ScriptedGossip.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
+#include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TemporarySummon.h"
@@ -41,7 +44,7 @@ using namespace Acore::ChatCommands;
 
 namespace
 {
-    struct Cfg { bool on = true; uint32 minutes = 30; float range = 250.0f, air = 4.0f, from = 30.0f; } g;
+    struct Cfg { bool on = true; uint32 minutes = 30; float range = 250.0f, air = 4.0f, from = 30.0f; bool whistle = true; } g;
     uint32 const MOUNT_ENTRY = 9905100;
 
     struct Parked { ObjectGuid mount; uint32 map = 0, spell = 0; bool coming = false; };
@@ -52,7 +55,7 @@ namespace
     std::unordered_set<uint32> g_byClick, g_quiet;               // mounted from a parked mount; taken off by us
     std::vector<Pending> g_pending;
     std::unordered_map<uint32, std::unordered_map<uint32, std::string>> g_names;   // character -> spell -> name
-    uint32 g_petNumber = 0x7F000000, g_tick = 0;
+    uint32 g_tick = 0;
 
     bool IsMount(SpellInfo const* s) { return s && s->HasAura(SPELL_AURA_MOUNTED); }
 
@@ -86,7 +89,7 @@ namespace
         if (it != g_names.end())
             if (auto n = it->second.find(spell); n != it->second.end())
                 return n->second;
-        return std::string(p->GetName()) + "'s Mount";
+        return "Mount";
     }
 
     void SendHome(uint32 hero)
@@ -100,10 +103,42 @@ namespace
         g_parked.erase(it);
     }
 
+    // whose mount a creature is (0: none of ours)
+    uint32 OwnerOf(ObjectGuid const& mount)
+    {
+        for (auto const& [hero, pk] : g_parked)
+            if (pk.mount == mount)
+                return hero;
+        return 0;
+    }
+
+    // the name over a mount: AFK Roleplay's add-on (mod-ollama-chat-coa) puts a name and a title on any creature the realm
+    // names, through CoA64's AFKSetUnitName; it asks for each creature it meets ("AFKRP nm <guid>"), and we answer for
+    // mounts. A pet number would show the name without it, but the client then treats the mount as a pet: no clicking.
+    void TellName(Player* to, Creature* c)
+    {
+        uint32 const hero = OwnerOf(c->GetGUID());
+        if (!to || !hero)
+            return;
+        Player* owner = ObjectAccessor::FindPlayerByLowGUID(hero);
+        char hex[24];
+        std::snprintf(hex, sizeof(hex), "0x%016llX", (unsigned long long)c->GetGUID().GetRawValue());
+        std::string body = std::string("AFKRP\tnm\t") + hex + "\t" + c->GetName() + "\t" +
+                           (owner ? std::string(owner->GetName()) + "'s Mount" : std::string("Mount"));
+        WorldPacket data;
+        ChatHandler::BuildChatPacket(data, CHAT_MSG_WHISPER, LANG_ADDON, to, to, body);
+        to->SendDirectMessage(&data);
+    }
+
     void Rename(Creature* c, std::string const& name)
     {
         c->SetName(name);
-        c->SetUInt32Value(UNIT_FIELD_PET_NAME_TIMESTAMP, uint32(GameTime::GetGameTime().count()));   // clients ask anew
+        std::list<Player*> near;
+        Acore::AnyPlayerInObjectRangeCheck check(c, 100.0f);
+        Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(c, near, check);
+        Cell::VisitObjects(c, searcher, 100.0f);
+        for (Player* p : near)
+            TellName(p, c);
     }
 
     // put the mount down: on the ground at `at`, facing `face` (or as the rider faced)
@@ -149,18 +184,17 @@ namespace
             return;
         c->SetDisplayId(display);
         c->SetNativeDisplayId(display);
-        c->SetCreatorGUID(p->GetGUID());
-        c->SetUInt32Value(UNIT_FIELD_PETNUMBER, ++g_petNumber);
-        Rename(c, NameOf(p, spell));
         c->SetReactState(REACT_PASSIVE);
+        g_parked[hero] = { c->GetGUID(), p->GetMapId(), spell, false };
+        Rename(c, NameOf(p, spell));
         if (runs)   // called like a horse in the wilds: it comes running from a little way off
         {
             c->SetWalk(false);
             c->GetMotionMaster()->MovePoint(1, at.GetPositionX(), at.GetPositionY(), at.GetPositionZ());
+            g_parked[hero].coming = true;
         }
         else if (face)
             c->SetFacingToObject(face);
-        g_parked[hero] = { c->GetGUID(), p->GetMapId(), spell, runs };
     }
 
     void LoadNames(Player* p)
@@ -212,6 +246,23 @@ public:
     }
 };
 
+// calling takes no time: the mount spell's cast is stopped before its cast bar and the mount comes at once
+class ParkedMountsSpell : public AllSpellScript
+{
+public:
+    ParkedMountsSpell() : AllSpellScript("ParkedMountsSpell", { ALLSPELLHOOK_CAN_PREPARE }) { }
+
+    bool CanPrepare(Spell* spell, SpellCastTargets const* /*targets*/, AuraEffect const* /*triggeredByAura*/) override
+    {
+        Player* p = spell && spell->GetCaster() ? spell->GetCaster()->ToPlayer() : nullptr;
+        if (!p || !IsMount(spell->GetSpellInfo()) || spell->GetTriggeredCastFlags() != TRIGGERED_NONE || p->IsMounted() ||
+            g_byClick.count(p->GetGUID().GetCounter()) || !Eligible(p) || !p->IsOutdoors())
+            return true;
+        g_pending.push_back({ p->GetGUID().GetCounter(), spell->GetSpellInfo()->Id, true, p->GetPosition() });
+        return false;
+    }
+};
+
 class ParkedMountsWorld : public WorldScript
 {
 public:
@@ -224,6 +275,7 @@ public:
         g.range = sConfigMgr->GetOption<float>("ParkedMounts.Range", 250.0f);
         g.air = sConfigMgr->GetOption<float>("ParkedMounts.AirHeight", 4.0f);
         g.from = sConfigMgr->GetOption<float>("ParkedMounts.CallDistance", 30.0f);
+        g.whistle = sConfigMgr->GetOption<bool>("ParkedMounts.Whistle", true);
     }
 
     void OnUpdate(uint32 diff) override
@@ -237,12 +289,15 @@ public:
                 continue;
             if (d.call)
             {
-                if (!p->HasAura(d.spell))
-                    continue;
-                g_display[d.hero] = p->GetMountID();
-                g_quiet.insert(d.hero);
-                p->RemoveAurasDueToSpell(d.spell);
-                g_quiet.erase(d.hero);   // whatever the removal did, the next one is the rider's
+                if (p->HasAura(d.spell))   // got on by a way the cast hook did not see: off again
+                {
+                    g_display[d.hero] = p->GetMountID();
+                    g_quiet.insert(d.hero);
+                    p->RemoveAurasDueToSpell(d.spell);
+                    g_quiet.erase(d.hero);   // whatever the removal did, the next one is the rider's
+                }
+                else
+                    g_display[d.hero] = DisplayOf(d.spell);
                 // called again while it stands close by: sent home, like a companion pet; another mount takes its place
                 auto pk = g_parked.find(d.hero);
                 Creature* near = pk != g_parked.end() ? ObjectAccessor::GetCreature(*p, pk->second.mount) : nullptr;
@@ -251,6 +306,10 @@ public:
                     SendHome(d.hero);
                     continue;
                 }
+                // the hunter's whistle (Call Pet's look and sound: the arm goes up, the whistle sounds)
+                if (g.whistle)
+                    if (SpellInfo const* call = sSpellMgr->GetSpellInfo(883); call && call->SpellVisual[0])
+                        p->SendPlaySpellVisual(call->SpellVisual[0]);
                 Park(p, d.spell, p->GetNearPosition(3.0f, -float(M_PI) / 2.0f), p, true);   // to the right hand
             }
             else
@@ -288,7 +347,19 @@ public:
 class ParkedMountsPlayer : public PlayerScript
 {
 public:
-    ParkedMountsPlayer() : PlayerScript("ParkedMountsPlayer", { PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LOGOUT }) { }
+    ParkedMountsPlayer() : PlayerScript("ParkedMountsPlayer", { PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LOGOUT,
+                                                                 PLAYERHOOK_ON_BEFORE_SEND_CHAT_MESSAGE }) { }
+
+    // AFK Roleplay's add-on asks the name of a creature it meets: answered here when it is a mount
+    void OnPlayerBeforeSendChatMessage(Player* p, uint32& type, uint32& lang, std::string& msg) override
+    {
+        if (lang != LANG_ADDON || type != CHAT_MSG_WHISPER || !p || msg.compare(0, 9, "AFKRP\tnm\t") != 0 || g_parked.empty())
+            return;
+        uint64 raw = std::strtoull(msg.c_str() + 9, nullptr, 16);
+        if (Creature* c = raw ? ObjectAccessor::GetCreature(*p, ObjectGuid(raw)) : nullptr)
+            if (c->GetEntry() == MOUNT_ENTRY)
+                TellName(p, c);
+    }
 
     void OnPlayerLogin(Player* p) override { LoadNames(p); }
 
@@ -337,16 +408,19 @@ static void Ride(Player* p, Creature* c)
 {
     uint32 const hero = p->GetGUID().GetCounter();
     auto it = g_parked.find(hero);
-    if (c->GetCreatorGUID() != p->GetGUID() || it == g_parked.end() || it->second.mount != c->GetGUID())
+    if (it == g_parked.end() || it->second.mount != c->GetGUID())
     {
         std::string owner = "someone else";
-        if (Player* o = ObjectAccessor::FindPlayer(c->GetCreatorGUID()))
+        if (Player* o = ObjectAccessor::FindPlayerByLowGUID(OwnerOf(c->GetGUID())))
             owner = o->GetName();
         ChatHandler(p->GetSession()).PSendSysMessage("{} belongs to {}.", c->GetName(), owner);
         return;
     }
     if (!p->IsWithinDistInMap(c, 6.0f))
+    {
+        LOG_INFO("module", "Parked Mounts: {} clicked their mount from too far ({:.1f} yards).", p->GetName(), p->GetDistance(c));
         return;
+    }
     if (p->IsInCombat())
     {
         ChatHandler(p->GetSession()).SendNotification("You can't mount in combat.");
@@ -360,6 +434,7 @@ static void Ride(Player* p, Creature* c)
     g_byClick.insert(hero);
     SpellCastResult r = p->CastSpell(p, spell, TriggerCastFlags(TRIGGERED_CAST_DIRECTLY | TRIGGERED_IGNORE_SPELL_AND_CATEGORY_CD |
                                                                 TRIGGERED_IGNORE_POWER_AND_REAGENT_COST));
+    LOG_INFO("module", "Parked Mounts: {} gets on their mount (spell {}): result {}.", p->GetName(), spell, uint32(r));
     if (r != SPELL_CAST_OK)
     {
         g_byClick.erase(hero);
@@ -379,6 +454,7 @@ public:
         void UpdateAI(uint32 /*diff*/) override { }
         void OnSpellClick(Unit* clicker, bool& result) override
         {
+            LOG_INFO("module", "Parked Mounts: a click on {} by {}.", me->GetName(), clicker ? clicker->GetName() : "nobody");
             if (Player* p = clicker ? clicker->ToPlayer() : nullptr)
                 Ride(p, me);
             result = true;
@@ -387,8 +463,9 @@ public:
 
     CreatureAI* GetAI(Creature* c) const override { return new npc_parked_mountAI(c); }
 
-    bool OnGossipHello(Player* p, Creature* c) override   // a realm still on the gossip flag
+    bool OnGossipHello(Player* p, Creature* c) override   // right-click where the client talks instead of clicking
     {
+        LOG_INFO("module", "Parked Mounts: {} talks to {}.", p->GetName(), c->GetName());
         CloseGossipMenuFor(p);
         Ride(p, c);
         return true;
@@ -474,6 +551,7 @@ void AddSC_parked_mounts()
 {
     new ParkedMountsUnit();
     new ParkedMountsWorld();
+    new ParkedMountsSpell();
     new ParkedMountsPlayer();
     new ParkedMountsServer();
     new npc_parked_mount();

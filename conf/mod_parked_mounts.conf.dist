@@ -37,3 +37,9 @@ ParkedMounts.AirHeight = 4
 #        Default:     30
 
 ParkedMounts.CallDistance = 30
+
+#    ParkedMounts.Whistle
+#        Description: Calling a mount, the rider whistles for it like a hunter for his pet (Call Pet's look and sound).
+#        Default:     1
+
+ParkedMounts.Whistle = 1
