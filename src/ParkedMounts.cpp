@@ -278,7 +278,7 @@ public:
         g.whistle = sConfigMgr->GetOption<bool>("ParkedMounts.Whistle", true);
         g.whistleSound = sConfigMgr->GetOption<uint32>("ParkedMounts.WhistleSound", 3980);
         g.whistleEmote = sConfigMgr->GetOption<uint32>("ParkedMounts.WhistleEmote", 463);
-        g.whistleVisual = sConfigMgr->GetOption<uint32>("ParkedMounts.WhistleVisual", 0);
+        g.whistleVisual = sConfigMgr->GetOption<uint32>("ParkedMounts.WhistleSpellVisual", 0);
     }
 
     void OnUpdate(uint32 diff) override
