@@ -130,6 +130,24 @@ namespace
         to->SendDirectMessage(&data);
     }
 
+    // the ParkedMounts add-on asks whose mount its target is ("PMOUNT who <guid>"): the owner gets the guid and the name
+    // back and shows its buttons (name it, send it home); nobody else gets an answer
+    void TellOwner(Player* p, ObjectGuid const& mount)
+    {
+        auto it = g_parked.find(p->GetGUID().GetCounter());
+        if (it == g_parked.end() || it->second.mount != mount)
+            return;
+        std::string name;
+        if (auto n = g_names.find(it->first); n != g_names.end())
+            if (auto own = n->second.find(it->second.spell); own != n->second.end())
+                name = own->second;
+        char hex[24];
+        std::snprintf(hex, sizeof(hex), "0x%016llX", (unsigned long long)mount.GetRawValue());
+        WorldPacket data;
+        ChatHandler::BuildChatPacket(data, CHAT_MSG_WHISPER, LANG_ADDON, p, p, std::string("PMOUNT\town\t") + hex + "\t" + name);
+        p->SendDirectMessage(&data);
+    }
+
     void Rename(Creature* c, std::string const& name)
     {
         c->SetName(name);
@@ -363,7 +381,15 @@ public:
     // AFK Roleplay's add-on asks the name of a creature it meets: answered here when it is a mount
     void OnPlayerBeforeSendChatMessage(Player* p, uint32& type, uint32& lang, std::string& msg) override
     {
-        if (lang != LANG_ADDON || type != CHAT_MSG_WHISPER || !p || msg.compare(0, 9, "AFKRP\tnm\t") != 0 || g_parked.empty())
+        if (lang != LANG_ADDON || type != CHAT_MSG_WHISPER || !p || g_parked.empty())
+            return;
+        if (msg.compare(0, 11, "PMOUNT\twho\t") == 0)
+        {
+            if (uint64 raw = std::strtoull(msg.c_str() + 11, nullptr, 16))
+                TellOwner(p, ObjectGuid(raw));
+            return;
+        }
+        if (msg.compare(0, 9, "AFKRP\tnm\t") != 0)
             return;
         uint64 raw = std::strtoull(msg.c_str() + 9, nullptr, 16);
         if (Creature* c = raw ? ObjectAccessor::GetCreature(*p, ObjectGuid(raw)) : nullptr)

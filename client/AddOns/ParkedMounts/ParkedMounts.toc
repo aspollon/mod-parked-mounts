@@ -1,0 +1,7 @@
+## Interface: 30300
+## Title: Parked Mounts
+## Notes: Target your waiting mount to name it or send it home.
+## Notes-deDE: Wähle dein wartendes Reittier an, um es zu benennen oder heimzuschicken.
+## Author: aspollon
+## Version: 1.0
+ParkedMounts.lua
