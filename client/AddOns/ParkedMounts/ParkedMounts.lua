@@ -1,4 +1,4 @@
--- Parked Mounts: two buttons beside the target frame while your own waiting mount is the target: name it, send it home.
+-- Parked Mounts: two buttons under the target frame while your own waiting mount is the target: name it, send it home.
 -- The realm says whose mount it is ("PMOUNT who <guid>" asked by addon whisper to oneself, answered for the owner only)
 -- and does the rest through the module's own commands (.mount name, .mount home).
 
@@ -58,25 +58,34 @@ StaticPopupDialogs["PARKEDMOUNTS_NAME"] = {
 }
 
 local bar = CreateFrame("Frame", "ParkedMountsBar", UIParent)
-bar:SetWidth(110); bar:SetHeight(48)
+bar:SetWidth(186); bar:SetHeight(22)
 bar:Hide()
 
-local function button(name, text, y, onClick)
+local function button(name, text, x, onClick)
   local b = CreateFrame("Button", name, bar, "UIPanelButtonTemplate")
-  b:SetWidth(110); b:SetHeight(22)
-  b:SetPoint("TOPLEFT", 0, y)
+  b:SetWidth(90); b:SetHeight(22)
+  b:SetPoint("TOPLEFT", x, 0)
   b:SetText(text)
   b:SetScript("OnClick", onClick)
 end
 button("ParkedMountsNameButton", L.name, 0, function() StaticPopup_Show("PARKEDMOUNTS_NAME") end)
-button("ParkedMountsHomeButton", L.home, -25, function() command("home") end)
+button("ParkedMountsHomeButton", L.home, 96, function() command("home") end)
 
 local function update()
   local guid = mountGuid("target")
   if guid and mine[guid] then
     bar:ClearAllPoints()
     if TargetFrame and TargetFrame:IsShown() then
-      bar:SetPoint("LEFT", TargetFrame.hbArt or TargetFrame, "RIGHT", 8, 0)   -- hbArt: Hearthbound UI's own frame
+      -- side by side under the bars, left of the portrait and its level badge; below the auras when it has any
+      local down = 0
+      for _, aura in ipairs({ TargetFrameBuff1 or false, TargetFrameDebuff1 or false }) do
+        if aura and aura:IsShown() then down = down + 26 end
+      end
+      if TargetFrame.hbArt then   -- Hearthbound UI's own frame
+        bar:SetPoint("TOPLEFT", TargetFrame.hbArt, "BOTTOMLEFT", 12, -2 - down)
+      else
+        bar:SetPoint("TOPLEFT", TargetFrame, "BOTTOMLEFT", 5, 30 - down)
+      end
     else
       bar:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 220)
     end

@@ -12,7 +12,7 @@ Mounts that stay in the world, for [Conquest of Azeroth](https://github.com/jeal
 - **Sending it home:** use the same mount again while it stands close by (like a companion pet), or `.mount home`.
   Calling another mount sends the first one home: one mount waits for you at a time.
 - **Flying:** nobody gets off high in the air; land first.
-- **In the interface:** left-click your waiting mount: two buttons beside the target frame name it or send it home (the
+- **In the interface:** left-click your waiting mount: two buttons under the target frame name it or send it home (the
   small ParkedMounts add-on in `client/AddOns`, which AFK Realm hands to the players).
 - **Names:** `.mount name Thunderhoof` names the mount you ride or the one standing by you (`.mount name` alone takes the
   name away). Everyone sees the name over it, with "<Your name>'s Mount" beneath (this
