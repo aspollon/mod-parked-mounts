@@ -133,11 +133,11 @@ namespace
     void Rename(Creature* c, std::string const& name)
     {
         c->SetName(name);
-        std::list<Player*> near;
+        std::list<Player*> close;
         Acore::AnyPlayerInObjectRangeCheck check(c, 100.0f);
-        Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(c, near, check);
+        Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(c, close, check);
         Cell::VisitObjects(c, searcher, 100.0f);
-        for (Player* p : near)
+        for (Player* p : close)
             TellName(p, c);
     }
 
@@ -303,8 +303,8 @@ public:
                     g_display[d.hero] = DisplayOf(d.spell);
                 // called again while it stands close by: sent home, like a companion pet; another mount takes its place
                 auto pk = g_parked.find(d.hero);
-                Creature* near = pk != g_parked.end() ? ObjectAccessor::GetCreature(*p, pk->second.mount) : nullptr;
-                if (near && pk->second.spell == d.spell && near->IsWithinDist(p, 15.0f))
+                Creature* standing = pk != g_parked.end() ? ObjectAccessor::GetCreature(*p, pk->second.mount) : nullptr;
+                if (standing && pk->second.spell == d.spell && standing->IsWithinDist(p, 15.0f))
                 {
                     SendHome(d.hero);
                     continue;
