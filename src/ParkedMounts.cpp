@@ -52,7 +52,9 @@ namespace
 
     std::unordered_map<uint32, Parked> g_parked;                 // by character
     std::unordered_map<uint32, uint32> g_riding, g_display;     // the mount spell each rides, and its look
-    std::unordered_set<uint32> g_byClick, g_quiet;               // mounted from a parked mount; taken off by us
+    // CoA's mounts often come in two spells: the one in the book is a shell that swaps itself for a flying or a ground
+    // version in the same cast. While a rider gets on (g_byClick) neither the shell nor its version is a new call.
+    std::unordered_set<uint32> g_byClick, g_quiet;               // getting on a parked mount; taken off by us
     std::vector<Pending> g_pending;
     std::unordered_map<uint32, std::unordered_map<uint32, std::string>> g_names;   // character -> spell -> name
     uint32 g_tick = 0;
@@ -246,8 +248,10 @@ public:
         if (!p || !a || !IsMount(a->GetSpellInfo()))
             return;
         uint32 const hero = p->GetGUID().GetCounter();
+        if (g_byClick.count(hero))
+            return;                              // g_riding holds the mount's own spell (Ride)
         g_riding[hero] = a->GetId();
-        if (g_byClick.erase(hero) || !Eligible(p))
+        if (!Eligible(p))
             return;
         g_pending.push_back({ hero, a->GetId(), true, p->GetPosition() });   // taken off next tick: not inside its own apply
     }
@@ -258,9 +262,11 @@ public:
         if (!p || !app || !IsMount(app->GetBase()->GetSpellInfo()))
             return;
         uint32 const hero = p->GetGUID().GetCounter();
-        if (g_quiet.erase(hero) || mode == AURA_REMOVE_BY_DEATH || !Eligible(p))
+        if (g_quiet.count(hero) || g_byClick.count(hero) || mode == AURA_REMOVE_BY_DEATH || !Eligible(p))
             return;
-        g_pending.push_back({ hero, app->GetBase()->GetId(), false, p->GetPosition() });
+        // left standing as the mount that was called, not as its flying or ground version
+        auto const it = g_riding.find(hero);
+        g_pending.push_back({ hero, it != g_riding.end() ? it->second : app->GetBase()->GetId(), false, p->GetPosition() });
     }
 };
 
@@ -303,18 +309,30 @@ public:
     {
         std::vector<Pending> todo;
         todo.swap(g_pending);
+        // a shell and its version in one tick are one call: the first spell counts, nothing of it is left standing
+        std::unordered_map<uint32, uint32> called;
         for (Pending const& d : todo)
+            if (d.call)
+                called.try_emplace(d.hero, d.spell);
+        std::unordered_set<uint32> done;
+        for (Pending& d : todo)
         {
+            if (auto first = called.find(d.hero); first != called.end())
+            {
+                if (!d.call || !done.insert(d.hero).second)
+                    continue;
+                d.spell = first->second;
+            }
             Player* p = ObjectAccessor::FindPlayerByLowGUID(d.hero);
             if (!p || !p->IsInWorld())
                 continue;
             if (d.call)
             {
-                if (p->HasAura(d.spell))   // got on by a way the cast hook did not see: off again
+                if (p->HasAuraType(SPELL_AURA_MOUNTED))   // got on by a way the cast hook did not see: off again
                 {
                     g_display[d.hero] = p->GetMountID();
                     g_quiet.insert(d.hero);
-                    p->RemoveAurasDueToSpell(d.spell);
+                    p->RemoveAurasByType(SPELL_AURA_MOUNTED);
                     g_quiet.erase(d.hero);   // whatever the removal did, the next one is the rider's
                 }
                 else
@@ -471,9 +489,10 @@ static void Ride(Player* p, Creature* c)
     SpellCastResult r = p->CastSpell(p, spell, TriggerCastFlags(TRIGGERED_CAST_DIRECTLY | TRIGGERED_IGNORE_SPELL_AND_CATEGORY_CD |
                                                                 TRIGGERED_IGNORE_POWER_AND_REAGENT_COST));
     LOG_INFO("module", "Parked Mounts: {} gets on their mount (spell {}): result {}.", p->GetName(), spell, uint32(r));
+    g_byClick.erase(hero);   // the cast is done, version and all
+    g_riding[hero] = spell;
     if (r != SPELL_CAST_OK)
     {
-        g_byClick.erase(hero);
         Park(p, spell, stood, nullptr);   // could not get on (indoors, shapeshifted...): it stays
     }
 }
