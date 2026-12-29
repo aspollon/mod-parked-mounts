@@ -9,7 +9,8 @@ Mounts that stay in the world, for [Conquest of Azeroth](https://github.com/jeal
   in the saddle at once. Getting off is the mount button as always.
 - **Getting off:** it stays where you got off, facing the way you faced, until you come back, call it elsewhere, ride
   far away (250 yards), change lands, log out, or 30 minutes pass.
-- **Sending it home:** use the same mount again while it stands close by (like a companion pet), or `.mount home`.
+- **Calling it over:** use the same mount again and it walks up to you from where it stands.
+- **Sending it home:** the *Send home* button under the target frame, or `.mount home`.
   Calling another mount sends the first one home: one mount waits for you at a time.
 - **Flying:** nobody gets off high in the air; land first.
 - **In the interface:** left-click your waiting mount: two buttons under the target frame name it or send it home (the

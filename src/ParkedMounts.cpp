@@ -217,6 +217,26 @@ namespace
             c->SetFacingToObject(face);
     }
 
+    // a waiting mount walks up to its rider; false when it is too far away or has no way there
+    bool ComeOver(Player* p, Creature* c, Position at)
+    {
+        if (!c->IsAlive() || !c->InSamePhase(p) || !c->IsWithinDist(p, 80.0f))
+            return false;
+        if (c->IsWithinDist(p, 5.0f))   // already at hand: it only turns to its rider
+            return true;
+        float h = p->GetMap()->GetHeight(p->GetPhaseMask(), at.GetPositionX(), at.GetPositionY(), at.GetPositionZ() + 3.0f, true, 60.0f);
+        if (h > INVALID_HEIGHT)
+            at.m_positionZ = h;
+        PathGenerator path(c);
+        path.CalculatePath(at.GetPositionX(), at.GetPositionY(), at.GetPositionZ(), false);
+        if (!(path.GetPathType() & PATHFIND_NORMAL) || (path.GetPathType() & (PATHFIND_INCOMPLETE | PATHFIND_NOPATH)) ||
+            path.getPathLength() > 150.0f)
+            return false;
+        c->SetWalk(false);
+        c->GetMotionMaster()->MovePoint(1, at.GetPositionX(), at.GetPositionY(), at.GetPositionZ());
+        return true;
+    }
+
     void LoadNames(Player* p)
     {
         uint32 const hero = p->GetGUID().GetCounter();
@@ -337,14 +357,6 @@ public:
                 }
                 else
                     g_display[d.hero] = DisplayOf(d.spell);
-                // called again while it stands close by: sent home, like a companion pet; another mount takes its place
-                auto pk = g_parked.find(d.hero);
-                Creature* standing = pk != g_parked.end() ? ObjectAccessor::GetCreature(*p, pk->second.mount) : nullptr;
-                if (standing && pk->second.spell == d.spell && standing->IsWithinDist(p, 15.0f))
-                {
-                    SendHome(d.hero);
-                    continue;
-                }
                 // the hunter's whistle: his Call Pet sound (PetCall, 3980) and a raised hand; CoA's spell visuals for
                 // Call Pet show other effects, so sound and gesture are played by themselves
                 if (g.whistle)
@@ -356,7 +368,16 @@ public:
                     if (g.whistleVisual)
                         p->SendPlaySpellVisual(g.whistleVisual);
                 }
-                Park(p, d.spell, p->GetNearPosition(3.0f, -float(M_PI) / 2.0f), p, true);   // to the right hand
+                // the same mount waits in sight: it trots over from where it stands. Only .mount home and the add-on's
+                // button send it away. Another mount, or one too far off or out of reach, comes as a new one.
+                Position const side = p->GetNearPosition(3.0f, -float(M_PI) / 2.0f);   // to the right hand
+                auto pk = g_parked.find(d.hero);
+                Creature* standing = pk != g_parked.end() && pk->second.spell == d.spell && pk->second.map == p->GetMapId() ?
+                    ObjectAccessor::GetCreature(*p, pk->second.mount) : nullptr;
+                if (standing && ComeOver(p, standing, side))
+                    pk->second.coming = true;
+                else
+                    Park(p, d.spell, side, p, true);
             }
             else
                 Park(p, d.spell, d.at, nullptr);
