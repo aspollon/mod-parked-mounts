@@ -32,6 +32,8 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TemporarySummon.h"
+#include "UpdateData.h"
+#include "UpdateMask.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -255,6 +257,28 @@ namespace
         float h = p->GetMap()->GetHeight(p->GetPhaseMask(), p->GetPositionX(), p->GetPositionY(), p->GetPositionZ(), true, 500.0f);
         return h <= INVALID_HEIGHT || p->GetPositionZ() - h > g.air;
     }
+
+    // The client takes the mount off the rider by itself when he cancels its aura, before the realm has answered. Refused,
+    // the rider flew on without a mount. He alone is told again what he sits on: nothing, then the mount, because the
+    // client only acts on a value that changes.
+    void ShowMountAgain(Player* p)
+    {
+        for (uint32 const display : { uint32(0), p->GetMountID() })
+        {
+            UpdateMask mask;
+            mask.SetCount(PLAYER_END);
+            mask.SetBit(UNIT_FIELD_MOUNTDISPLAYID);
+            ByteBuffer block(64);
+            block << uint8(UPDATETYPE_VALUES) << p->GetPackGUID() << uint8(mask.GetBlockCount());
+            mask.AppendToPacket(&block);
+            block << display;
+            UpdateData update;
+            update.AddUpdateBlock(block);
+            WorldPacket packet;
+            update.BuildPacket(packet);
+            p->SendDirectMessage(&packet);
+        }
+    }
 }
 
 class ParkedMountsUnit : public UnitScript
@@ -473,6 +497,8 @@ public:
         }
         if (!HighUp(p))
             return true;
+        if (op == CMSG_CANCEL_AURA && p->GetMountID())
+            ShowMountAgain(p);
         ChatHandler(session).SendNotification("You can't get off your mount up here. Land first.");
         return false;
     }
